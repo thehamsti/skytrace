@@ -68,6 +68,43 @@ function pixel(image: ImageData, x: number, y: number) {
 async function checkPixels() {
   const scene = layers()
   const image = await render(scene, { width: 64, height: 64, samples: 1 })
+  const small = await render(scene, { width: 23, height: 17, samples: 1 })
+  let previews = 0
+  const final = await render(scene, {
+    width: 64,
+    height: 64,
+    samples: 1,
+    preview: {
+      width: 23,
+      height: 17,
+      onFrame(frame) {
+        previews++
+        assert(frame.width === 23 && frame.height === 17, "Incorrect preview extent")
+        assert(
+          frame.data.every((value, i) => value === small.data[i]),
+          "Preview changed pixels",
+        )
+      },
+    },
+  })
+  assert(previews === 1, "The preview must precede the final frame")
+  assert(
+    final.data.every((value, i) => value === image.data[i]),
+    "Preview altered the final frame",
+  )
+  const reason = new Error("Rejected preview")
+  const cancelled = await render(scene, {
+    width: 64,
+    height: 64,
+    preview: {
+      width: 8,
+      height: 8,
+      onFrame() {
+        throw reason
+      },
+    },
+  }).catch((error) => error)
+  assert(cancelled === reason, "A rejected preview should stop rendering")
   const [r, g, b, a] = pixel(image, 4, 4)
   assert(r > 130 && r < 195 && g < 55 && b < 55 && a === 255, "Wrong UV origin or material color")
   const clear = pixel(image, 60, 4)

@@ -1,15 +1,17 @@
 {
   "name": "skytrace",
-  "version": "0.1.0",
-  "description": "Dependency-free WebGPU ray tracing for painted triangle meshes",
+  "version": "0.2.0",
+  "description": "Dependency-free WebGPU ray tracing with a Blood WebAssembly scene builder",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
   "exports": "./index.ts",
   "scripts": {
-    "build": "bun build index.ts --target browser --outdir dist --minify",
+    "build": "bun build index.ts --target browser --outdir dist --minify && cp bvh.wasm dist/",
+    "build:wasm": "cd blood && blood build bvh --target wasm32-unknown-unknown --emit cdylib --opt 3 -o ../bvh.wasm && chmod 644 ../bvh.wasm",
     "check": "bunx --bun -p typescript@7.1.2 tsc --noEmit && bunx --bun oxlint@1.99.0 *.ts tests && bunx --bun oxfmt@0.84.0 --check .",
     "test": "bun test tests",
-    "benchmark": "bun tests/benchmark.ts"
+    "benchmark": "bun tests/benchmark.ts",
+    "benchmark:bvh": "bun tests/benchmark-bvh.ts"
   }
 }

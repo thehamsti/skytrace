@@ -1,0 +1,7 @@
+Package {
+    name: "bvh"
+    toolchain: "0.0.23"
+    ffi: Ffi {
+        symbols: ["build"]
+    }
+}

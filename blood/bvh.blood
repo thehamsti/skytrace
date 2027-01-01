@@ -1,0 +1,204 @@
+namespace bvh
+
+@repr(C) @derive(Copy)
+priv struct Bounds {
+    low: simd<i32, 4>
+    high: simd<i32, 4>
+}
+
+@repr(C) @derive(Copy)
+priv struct Item {
+    bounds: Bounds
+    center: [f64; 3]
+    face: u32
+    bin: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct Node {
+    low: [f32; 3]
+    first: u32
+    high: [f32; 3]
+    count: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct Face {
+    indices: [u32; 3]
+    paint: u32
+    source: u32
+}
+
+priv fn flip_negative_magnitude(bits: i32) -> i32 {
+    bits ^ ((bits >> 31) & std.i32.MAX)
+}
+
+priv fn point(p: [f32; 3]) -> simd<i32, 4> {
+    std.simd.i32x4.from_array([
+        flip_negative_magnitude(p[0].to_bits().cast_signed()),
+        flip_negative_magnitude(p[1].to_bits().cast_signed()),
+        flip_negative_magnitude(p[2].to_bits().cast_signed()),
+        0,
+    ])
+}
+
+priv fn coordinate(key: i32) -> f32 {
+    std.f32.from_bits(flip_negative_magnitude(key).cast_unsigned())
+}
+
+priv fn unpack(v: simd<i32, 4>) -> [f32; 3] {
+    [coordinate(v.lane(0)), coordinate(v.lane(1)), coordinate(v.lane(2))]
+}
+
+priv fn Bounds.merge(mut a: Bounds, b: Bounds) {
+    a.low = a.low.min(b.low)
+    a.high = a.high.max(b.high)
+}
+
+priv fn Bounds.area(b: Bounds) -> f64 {
+    let x = coordinate(b.high.lane(0)).to_f64() - coordinate(b.low.lane(0)).to_f64()
+    let y = coordinate(b.high.lane(1)).to_f64() - coordinate(b.low.lane(1)).to_f64()
+    let z = coordinate(b.high.lane(2)).to_f64() - coordinate(b.low.lane(2)).to_f64()
+    x * y + y * z + z * x
+}
+
+priv fn partition(mut items: [Item], start: u64, end: u64, axis: u64, low: f64, extent: f64) -> u64 {
+    let empty = Bounds {
+        low: std.simd.i32x4.splat(std.i32.MAX),
+        high: std.simd.i32x4.splat(std.i32.MIN),
+    }
+    let bins = [empty; 12]
+    let sizes = [0u32; 12]
+    let scale = bins.len().to_f64() / extent
+    let last = bins.len() - 1
+    for i in start..end {
+        let bin = std.num.min(((items[i].center[axis] - low) * scale).to_u32(), last.to_u32())
+        items[i].bin = bin
+        let k = bin.to_u64()
+        sizes[k] += 1
+        bins[k].merge(items[i].bounds)
+    }
+
+    let right = [0.0f64; 12]
+    let box = empty
+    let size: u32 = 0
+    let suffix: f64 = 0.0
+    let j = last
+    while j > 0 {
+        if sizes[j] > 0 {
+            size += sizes[j]
+            box.merge(bins[j])
+            suffix = box.area() * size.to_f64()
+        }
+        right[j] = suffix
+        j -= 1
+    }
+    box = empty
+    size = 0
+    let best = std.f64.INFINITY
+    let cut: u32 = 1
+    for k in 0..last {
+        if sizes[k] == 0 { continue }
+        size += sizes[k]
+        box.merge(bins[k])
+        let cost = box.area() * size.to_f64() + right[k + 1]
+        if cost < best {
+            best = cost
+            cut = k.to_u32() + 1
+        }
+    }
+    let mid = start
+    for i in start..end {
+        if items[i].bin < cut {
+            if mid != i { items.swap(mid, i) }
+            mid += 1
+        }
+    }
+    mid
+}
+
+priv fn split(
+    mut items: [Item],
+    mut nodes: [Node],
+    node: u64,
+    used: u64,
+    start: u64,
+    end: u64,
+    depth: u32,
+) -> u64 {
+    let box = items[start].bounds
+    let low = items[start].center
+    let high = low
+    for i in start + 1..end {
+        box.merge(items[i].bounds)
+        for j in 0..3 {
+            let value = items[i].center[j]
+            if value < low[j] { low[j] = value }
+            if value > high[j] { high[j] = value }
+        }
+    }
+    let axis: u64 = 0
+    for j in 1..3 {
+        if high[j] - low[j] > high[axis] - low[axis] { axis = j }
+    }
+    let extent = high[axis] - low[axis]
+    let leaf = end - start <= 4 || depth == 1 || extent == 0.0
+    nodes[node] = Node {
+        low: unpack(box.low),
+        first: if leaf { start.to_u32() } else { used.to_u32() },
+        high: unpack(box.high),
+        count: if leaf { (end - start).to_u32() } else { 0 },
+    }
+    if leaf { return used }
+    let mid = partition(mut items, start, end, axis, low[axis], extent)
+    let next = split(mut items, mut nodes, used, used + 2, start, mid, depth - 1)
+    split(mut items, mut nodes, used + 1, next, mid, end, depth - 1)
+}
+
+@export("build")
+pub fn build(
+    positions: [[f32; 3]],
+    indices: [[u32; 3]],
+    paints: [u32],
+    paint_count: u32,
+    stack_size: u32,
+    mut items: [Item],
+    mut nodes: [Node],
+    mut faces: [Face],
+) -> u32 {
+    for i in 0..indices.len() {
+        let tri = indices[i]
+        let a = tri[0].to_u64()
+        let b = tri[1].to_u64()
+        let c = tri[2].to_u64()
+        let n = positions.len()
+        if a >= n || b >= n || c >= n || (i < paints.len() && paints[i] >= paint_count) {
+            return 0
+        }
+        let p = point(positions[a])
+        let q = point(positions[b])
+        let r = point(positions[c])
+        let box = Bounds { low: p.min(q).min(r), high: p.max(q).max(r) }
+        let low = unpack(box.low)
+        let high = unpack(box.high)
+        let center: [f64; 3] = [0.0; 3]
+        for j in 0..3 { center[j] = low[j].to_f64() + high[j].to_f64() }
+        items[i] = Item { bounds: box, center, face: i.to_u32(), bin: 0 }
+    }
+    let used = split(mut items, mut nodes, 0, 1, 0, indices.len(), stack_size)
+    for i in 0..indices.len() {
+        let face = items[i].face.to_u64()
+        faces[i] = Face {
+            indices: indices[face],
+            paint: if face < paints.len() { paints[face] } else { 0 },
+            source: items[i].face,
+        }
+    }
+    used.to_u32()
+}
+
+test "WebAssembly buffer strides" {
+    assert std.mem.size_of<Item>() == 64
+    assert std.mem.size_of<Node>() == 32
+    assert std.mem.size_of<Face>() == 20
+}
