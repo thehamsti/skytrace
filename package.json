@@ -1,0 +1,15 @@
+{
+  "name": "skytrace",
+  "version": "0.1.0",
+  "description": "Dependency-free WebGPU ray tracing for painted triangle meshes",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": "./index.ts",
+  "scripts": {
+    "build": "bun build index.ts --target browser --outdir dist --minify",
+    "check": "bunx --bun -p typescript@7.1.2 tsc --noEmit && bunx --bun oxlint@1.99.0 *.ts tests && bunx --bun oxfmt@0.84.0 --check .",
+    "test": "bun test tests",
+    "benchmark": "bun tests/benchmark.ts"
+  }
+}
