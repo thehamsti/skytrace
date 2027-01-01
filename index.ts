@@ -1,4 +1,5 @@
 import { hierarchy } from "./bvh"
+import { loadHierarchy } from "./wasm"
 import { environment } from "./environment"
 import { lighting } from "./lighting"
 import {
@@ -23,6 +24,7 @@ async function initialize() {
   if (!adapter || adapter.info?.isFallbackAdapter || typeof ImageData === "undefined") {
     throw new DOMException("A hardware WebGPU adapter is required", "NotSupportedError")
   }
+  const builder = loadHierarchy().catch(() => hierarchy)
   const device = await adapter.requestDevice()
   const loss = new AbortController()
   try {
@@ -39,7 +41,7 @@ async function initialize() {
       initialization = undefined
       loss.abort(new Error("WebGPU device lost: " + info.message))
     })
-    return { device, pipeline, illuminate, resolve, convolve, loss: loss.signal }
+    return { device, pipeline, illuminate, resolve, convolve, builder, loss: loss.signal }
   } catch (error) {
     device.destroy()
     throw error
@@ -90,9 +92,19 @@ function wait<T>(task: Promise<T>, signal: AbortSignal) {
 }
 
 export async function render(scene: Scene, options: RenderOptions): Promise<ImageData> {
-  const { width, height, samples = 16, signal } = options
+  const { width, height, preview, signal } = options
   signal?.throwIfAborted()
   const camera = cameraUniforms(scene.camera, options)
+  const trial =
+    preview &&
+    cameraUniforms(scene.camera, {
+      width: preview.width,
+      height: preview.height,
+      samples: preview.samples ?? 1,
+      environment: options.environment,
+    })
+  if (preview && (preview.width > width || preview.height > height))
+    throw new RangeError("Preview dimensions must fit inside the final frame")
   const world = typeof options.environment === "object" ? options.environment : undefined
   const uniforms = world && environmentUniforms(world)
   const gpu = await (signal ? wait(renderer(), signal) : renderer())
@@ -113,15 +125,14 @@ export async function render(scene: Scene, options: RenderOptions): Promise<Imag
   ) {
     throw new RangeError("Scene or output exceeds WebGPU buffer limits")
   }
+  const build = await wait(gpu.builder, cancel)
   const images = atlas(scene, limits.maxTextureDimension2D)
   const mesh = vertices(scene)
-  const { nodes, faces } = hierarchy(scene)
+  const { nodes, faces } = build(scene)
   if (Math.max(nodes.byteLength, images.data.byteLength) > max)
     throw new RangeError("Scene exceeds WebGPU buffer limits")
   const span = Math.max(nodes[4] - nodes[0], nodes[5] - nodes[1], nodes[6] - nodes[2])
   if (!(span > 0)) throw new RangeError("Empty scene bounds")
-  camera[22] = span
-  camera[23] = nodes[1] - span * 0.0001
   const resources: (GPUBuffer | GPUTexture)[] = []
   function allocate(size: number, usage: number, data?: Float32Array | Uint32Array) {
     const buffer = device.createBuffer({ size, usage, mappedAtCreation: !!data })
@@ -238,39 +249,50 @@ export async function render(scene: Scene, options: RenderOptions): Promise<Imag
       })
       return { group, uniform, output, readback, resolveGroup }
     })
-    const batch = 8 * Math.max(1, Math.floor(2 ** 21 / (width * samples * 8)))
-    for (let row = 0; row < height; row += batch) {
-      cancel.throwIfAborted()
-      const rows = Math.min(batch, height - row)
-      const last = row + rows === height
-      camera[20] = row
-      camera[21] = rows
-      await checked(device, () => {
-        queue.writeBuffer(uniform, 0, camera)
-        const encoder = device.createCommandEncoder()
-        const pass = encoder.beginComputePass()
-        pass.setPipeline(pipeline)
-        pass.setBindGroup(0, group)
-        pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(rows / 8))
-        pass.end()
-        if (last) {
-          if (resolveGroup) {
-            const filter = encoder.beginComputePass()
-            filter.setPipeline(gpu.resolve)
-            filter.setBindGroup(0, resolveGroup)
-            filter.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8))
-            filter.end()
+    async function draw(camera: Float32Array) {
+      const width = camera[16]
+      const height = camera[17]
+      const samples = camera[18]
+      const bytes = width * height * 4
+      camera[22] = span
+      camera[23] = nodes[1] - span * 0.0001
+      const batch = 8 * Math.max(1, Math.floor(2 ** 21 / (width * samples * 8)))
+      for (let row = 0; row < height; row += batch) {
+        cancel.throwIfAborted()
+        const rows = Math.min(batch, height - row)
+        const last = row + rows === height
+        camera[20] = row
+        camera[21] = rows
+        await checked(device, () => {
+          queue.writeBuffer(uniform, 0, camera)
+          const encoder = device.createCommandEncoder()
+          const pass = encoder.beginComputePass()
+          pass.setPipeline(pipeline)
+          pass.setBindGroup(0, group)
+          pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(rows / 8))
+          pass.end()
+          if (last) {
+            if (resolveGroup) {
+              const filter = encoder.beginComputePass()
+              filter.setPipeline(gpu.resolve)
+              filter.setBindGroup(0, resolveGroup)
+              filter.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8))
+              filter.end()
+            }
+            encoder.copyBufferToBuffer(output, 0, readback, 0, bytes)
           }
-          encoder.copyBufferToBuffer(output, 0, readback, 0, bytes)
-        }
-        queue.submit([encoder.finish()])
-      })
-      if (!last) await wait(queue.onSubmittedWorkDone(), cancel)
+          queue.submit([encoder.finish()])
+        })
+        if (!last && (row / batch) % 3 === 2) await wait(queue.onSubmittedWorkDone(), cancel)
+      }
+      await wait(readback.mapAsync(GPUMapMode.READ, 0, bytes), cancel)
+      cancel.throwIfAborted()
+      const pixels = new Uint8ClampedArray(readback.getMappedRange(0, bytes)).slice()
+      readback.unmap()
+      return new ImageData(pixels, width, height)
     }
-    await wait(readback.mapAsync(GPUMapMode.READ), cancel)
-    cancel.throwIfAborted()
-    const pixels = new Uint8ClampedArray(readback.getMappedRange()).slice()
-    return new ImageData(pixels, width, height)
+    if (trial) preview!.onFrame(await draw(trial))
+    return await draw(camera)
   } finally {
     for (const resource of resources) resource.destroy()
   }

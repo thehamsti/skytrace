@@ -25,6 +25,28 @@ test("camera uses vertical degrees, right-handed projection and horizontal senso
   expect(ortho[7]).toBeCloseTo(8 / 160)
 })
 
+test("a preview must fit in the final frame before any GPU request", async () => {
+  for (const [width, height] of [
+    [41, 20],
+    [40, 21],
+    [0, 5],
+  ]) {
+    await expect(
+      render(triangle, {
+        width: 40,
+        height: 20,
+        preview: {
+          width,
+          height,
+          onFrame: () => {
+            throw new Error("Unexpected preview")
+          },
+        },
+      }),
+    ).rejects.toThrow(RangeError)
+  }
+})
+
 test("invalid dimensions, camera basis and mesh references fail before submission", () => {
   const options = { width: 100, height: 50 }
   for (const samples of [0, NaN, 1.3, 257]) {

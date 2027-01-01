@@ -58,6 +58,7 @@ export interface RenderOptions {
   height: number
   samples?: number
   signal?: AbortSignal
+  preview?: { width: number; height: number; samples?: number; onFrame: (frame: ImageData) => void }
   environment?: "studio" | "daylight" | "dusk" | "sky" | Environment
 }
 

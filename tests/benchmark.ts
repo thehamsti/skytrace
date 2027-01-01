@@ -23,6 +23,7 @@ const server = Bun.serve({
       return new Response('<script>new Worker("benchmark.js",{type:"module"})</script>', {
         headers: { "Content-Type": "text/html" },
       })
+    if (file === "bvh.wasm") return new Response(Bun.file(new URL("../bvh.wasm", import.meta.url)))
     if (file === "benchmark.js")
       return new Response(bundle.outputs[0], { headers: { "Content-Type": "text/javascript" } })
     if (request.method !== "POST" || request.headers.get("Origin") !== url.origin)

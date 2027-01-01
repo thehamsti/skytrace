@@ -75,14 +75,19 @@ function livery() {
   return ctx.getImageData(0, 0, 4096, 1536)
 }
 
-export function syntheticMesh(): Scene {
+export function syntheticMesh({ paint = true } = {}): Scene {
   const positions: number[] = []
   const indices: number[] = []
   const normals: number[] = []
   const uvs: number[] = []
   const triangleMaterials: number[] = []
   const materials: Material[] = [
-    { color: [1, 1, 1, 1], roughness: 0.24, metalness: 0.04, texture: livery() },
+    {
+      color: [1, 1, 1, 1],
+      roughness: 0.24,
+      metalness: 0.04,
+      texture: paint ? livery() : undefined,
+    },
     { color: [0.87, 0.9, 0.93, 1], roughness: 0.28, metalness: 0.09 },
     { color: [0.006, 0.048, 0.085, 1], roughness: 0.21, metalness: 0.14 },
     { color: [0.71, 0.73, 0.76, 1], roughness: 0.24, metalness: 0.92 },
