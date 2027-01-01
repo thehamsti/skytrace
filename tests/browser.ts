@@ -6,6 +6,7 @@ import {
   type Environment,
   type Material,
 } from "../index"
+import { loadHierarchy } from "../wasm"
 import { syntheticMesh } from "./jet"
 
 function assert(value: unknown, reason: string): asserts value {
@@ -371,7 +372,8 @@ async function benchmark() {
     return device
   }
   try {
-    assert(await isSupported(), "WebGPU hardware adapter or pipeline unavailable")
+    const [supported] = await Promise.all([isSupported(), loadHierarchy()])
+    assert(supported, "WebGPU hardware adapter or pipeline unavailable")
   } finally {
     GPUAdapter.prototype.requestDevice = requestDevice
   }
